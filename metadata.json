@@ -1,0 +1,6 @@
+{
+  "name": "CareerPath",
+  "description": "AI-powered career guidance and education pathway explorer for students completing 10th standard in India, with verified Telangana and national resources.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
