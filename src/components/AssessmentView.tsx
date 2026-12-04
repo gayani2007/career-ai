@@ -61,16 +61,20 @@ export function AssessmentView({ onNavigate, onAskChatbot }: AssessmentViewProps
   const [studentGoalNote, setStudentGoalNote] = useState<string>('');
 
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [result, setResult] = useState<AssessmentResult | null>(null);
 
   const toggleMulti = (value: string, list: string[], setter: (next: string[]) => void, max = 3) => {
     setValidationError(null);
+    setLimitNotice(null);
     if (list.includes(value)) {
       setter(list.filter((item) => item !== value));
     } else if (list.length < max) {
       setter([...list, value]);
+    } else {
+      setLimitNotice(`You can choose up to ${max} options per section. Click a selected item to change it.`);
     }
   };
 
@@ -189,7 +193,7 @@ export function AssessmentView({ onNavigate, onAskChatbot }: AssessmentViewProps
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {result.recommendedPathways.map((item, idx) => (
+              {(result.recommendedPathways ?? []).map((item, idx) => (
                 <div
                   key={`${item.pathwayCode}-${idx}`}
                   className="rounded-xl border border-slate-200 bg-white p-5"
@@ -223,7 +227,7 @@ export function AssessmentView({ onNavigate, onAskChatbot }: AssessmentViewProps
               </button>
             </div>
             <div className="space-y-3">
-              {result.careerSuggestions.map((career, idx) => (
+              {(result.careerSuggestions ?? []).map((career, idx) => (
                 <div
                   key={`${career.careerTitle}-${idx}`}
                   className="rounded-xl border border-slate-200 bg-white p-5"
@@ -249,7 +253,7 @@ export function AssessmentView({ onNavigate, onAskChatbot }: AssessmentViewProps
               teachers and parents.
             </p>
             <div className="mt-4 space-y-2.5">
-              {result.practicalQuestionsToExplore.map((q) => (
+              {(result.practicalQuestionsToExplore ?? []).map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -427,6 +431,16 @@ export function AssessmentView({ onNavigate, onAskChatbot }: AssessmentViewProps
               </div>
             </div>
           </div>
+
+          {limitNotice && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-900"
+            >
+              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>{limitNotice}</span>
+            </div>
+          )}
 
           {validationError && (
             <div

@@ -62,22 +62,31 @@ export function ChatbotView({ initialPrompt, onClearInitialPrompt }: ChatbotView
   const [input, setInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  const sendMessage = async (questionText: string) => {
+  const sendMessage = async (questionText: string, isRetry = false) => {
     const trimmed = questionText.trim();
     if (!trimmed || loading) return;
 
     setError(null);
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      text: trimmed,
-    };
+    setLastFailedPrompt(null);
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setInput('');
+    const nextHistory = isRetry
+      ? messages
+      : [
+          ...messages,
+          {
+            id: `user-${Date.now()}`,
+            role: 'user' as const,
+            text: trimmed,
+          },
+        ];
+
+    if (!isRetry) {
+      setMessages(nextHistory);
+      setInput('');
+    }
     setLoading(true);
 
     try {
@@ -93,6 +102,7 @@ export function ChatbotView({ initialPrompt, onClearInitialPrompt }: ChatbotView
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Unable to get a response from the AI Career Guide.');
+        setLastFailedPrompt(trimmed);
         return;
       }
       setMessages((prev) => [
@@ -106,6 +116,7 @@ export function ChatbotView({ initialPrompt, onClearInitialPrompt }: ChatbotView
       ]);
     } catch {
       setError('Network error while connecting to the AI Career Guide.');
+      setLastFailedPrompt(trimmed);
     } finally {
       setLoading(false);
     }
@@ -120,7 +131,9 @@ export function ChatbotView({ initialPrompt, onClearInitialPrompt }: ChatbotView
   }, [initialPrompt]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (typeof endRef.current?.scrollIntoView === 'function') {
+      endRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages, loading]);
 
   const handleSubmit = (e: FormEvent) => {
@@ -230,10 +243,22 @@ export function ChatbotView({ initialPrompt, onClearInitialPrompt }: ChatbotView
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2 border-t border-red-200 bg-red-50 px-5 py-3 text-xs text-red-900"
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-red-200 bg-red-50 px-5 py-3 text-xs text-red-900"
           >
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <div className="flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {lastFailedPrompt && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void sendMessage(lastFailedPrompt, true)}
+                className="rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-semibold text-red-900 hover:bg-red-100 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 

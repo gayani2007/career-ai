@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -9,13 +9,33 @@ import {
   VERIFIED_PATHWAYS,
   VERIFIED_SCHOLARSHIPS,
 } from './src/data/verifiedData.ts';
+import {
+  filterCareers,
+  filterColleges,
+  filterScholarships,
+  validateAssessmentInput,
+  validateAssessmentResponseShape,
+  validateChatInput,
+} from './src/utils/filters.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 
-function getGeminiClient(): GoogleGenAI | null {
+export interface GeminiClientLike {
+  models: {
+    generateContent: (params: Record<string, unknown>) => Promise<{ text?: string }>;
+  };
+}
+
+export interface CreateAppOptions {
+  aiClient?: GeminiClientLike | null;
+  enableRateLimit?: boolean;
+  rateLimitMax?: number;
+}
+
+function defaultGetGeminiClient(): GeminiClientLike | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
@@ -27,7 +47,7 @@ function getGeminiClient(): GoogleGenAI | null {
         'User-Agent': 'aistudio-build',
       },
     },
-  });
+  }) as unknown as GeminiClientLike;
 }
 
 function handleGeminiError(res: Response, err: unknown) {
@@ -49,9 +69,69 @@ function handleGeminiError(res: Response, err: unknown) {
   });
 }
 
-async function startServer() {
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || 'unknown';
+    const now = Date.now();
+    const record = hits.get(key);
+
+    if (!record || now > record.resetAt) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+
+    if (record.count >= maxRequests) {
+      return res.status(429).json({
+        error: 'Too many requests in a short time. Please wait a minute before trying again.',
+      });
+    }
+
+    record.count += 1;
+    return next();
+  };
+}
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.disable('x-powered-by');
+
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.use(express.json({ limit: '100kb' }));
+
+  // Malformed JSON error handler
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      return res.status(400).json({ error: 'Invalid JSON payload.' });
+    }
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      return res.status(413).json({ error: 'Request payload is too large.' });
+    }
+    return next(err);
+  });
+
+  const resolveAi = () => {
+    if ('aiClient' in options) {
+      return options.aiClient ?? null;
+    }
+    return defaultGetGeminiClient();
+  };
+
+  const aiRateLimit =
+    options.enableRateLimit === false
+      ? (_req: Request, _res: Response, next: NextFunction) => next()
+      : createRateLimiter(options.rateLimitMax ?? 30, 60_000);
 
   // Health check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -67,89 +147,51 @@ async function startServer() {
   });
 
   app.get('/api/careers', (req: Request, res: Response) => {
-    const domain = typeof req.query.domain === 'string' ? req.query.domain.trim() : '';
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-
-    const filtered = VERIFIED_CAREERS.filter((item) => {
-      const matchesDomain = !domain || domain === 'All' || item.domain === domain;
-      const matchesQuery =
-        !q ||
-        item.title.toLowerCase().includes(q) ||
-        item.overview.toLowerCase().includes(q) ||
-        item.careerOpportunities.some((c) => c.toLowerCase().includes(q)) ||
-        item.entranceExams.some((e) => e.name.toLowerCase().includes(q));
-      return matchesDomain && matchesQuery;
-    });
-
-    res.json({ items: filtered });
+    const domain = typeof req.query.domain === 'string' ? req.query.domain : '';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const items = filterCareers(VERIFIED_CAREERS, { domain, q });
+    res.json({ items });
   });
 
   app.get('/api/colleges', (req: Request, res: Response) => {
-    const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
-    const district = typeof req.query.district === 'string' ? req.query.district.trim() : '';
-    const course = typeof req.query.course === 'string' ? req.query.course.trim() : '';
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-
-    const filtered = VERIFIED_COLLEGES.filter((c) => {
-      const matchesState = !state || state === 'All' || c.state === state;
-      const matchesDistrict = !district || district === 'All' || c.district === district;
-      const matchesCourse = !course || course === 'All' || c.streamTags.includes(course);
-      const matchesQuery =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.district.toLowerCase().includes(q) ||
-        c.courses.some((courseName) => courseName.toLowerCase().includes(q)) ||
-        c.admissionExam.toLowerCase().includes(q);
-      return matchesState && matchesDistrict && matchesCourse && matchesQuery;
-    });
-
-    res.json({ items: filtered });
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const district = typeof req.query.district === 'string' ? req.query.district : '';
+    const course = typeof req.query.course === 'string' ? req.query.course : '';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const items = filterColleges(VERIFIED_COLLEGES, { state, district, course, q });
+    res.json({ items });
   });
 
   app.get('/api/scholarships', (req: Request, res: Response) => {
-    const providerType = typeof req.query.providerType === 'string' ? req.query.providerType.trim() : '';
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-
-    const filtered = VERIFIED_SCHOLARSHIPS.filter((s) => {
-      const matchesType = !providerType || providerType === 'All' || s.providerType === providerType;
-      const matchesQuery =
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        s.provider.toLowerCase().includes(q) ||
-        s.targetLevel.toLowerCase().includes(q) ||
-        s.benefitNote.toLowerCase().includes(q);
-      return matchesType && matchesQuery;
-    });
-
-    res.json({ items: filtered });
+    const providerType = typeof req.query.providerType === 'string' ? req.query.providerType : '';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const items = filterScholarships(VERIFIED_SCHOLARSHIPS, { providerType, q });
+    res.json({ items });
   });
 
   // AI Career Assessment Endpoint (Gemini API)
-  app.post('/api/assessment', async (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown>;
-
-    const interests = Array.isArray(body.interests) ? body.interests.filter((v): v is string => typeof v === 'string') : [];
-    const favoriteSubjects = Array.isArray(body.favoriteSubjects)
-      ? body.favoriteSubjects.filter((v): v is string => typeof v === 'string')
-      : [];
-    const strengths = Array.isArray(body.strengths) ? body.strengths.filter((v): v is string => typeof v === 'string') : [];
-    const workingStyle = typeof body.workingStyle === 'string' ? body.workingStyle.trim() : '';
-    const financialContext = typeof body.financialContext === 'string' ? body.financialContext.trim() : '';
-    const locationFocus = typeof body.locationFocus === 'string' ? body.locationFocus.trim() : 'Telangana / India';
-    const studentGoalNote = typeof body.studentGoalNote === 'string' ? body.studentGoalNote.trim().slice(0, 500) : '';
-
-    if (interests.length === 0 || favoriteSubjects.length === 0 || strengths.length === 0 || !workingStyle) {
-      return res.status(400).json({
-        error: 'Please select at least one interest, favourite subject, academic strength, and working style.',
-      });
+  app.post('/api/assessment', aiRateLimit, async (req: Request, res: Response) => {
+    const validation = validateAssessmentInput(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
     }
 
-    const ai = getGeminiClient();
+    const ai = resolveAi();
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini AI guidance is currently unavailable because the server API key is not configured.',
       });
     }
+
+    const {
+      interests,
+      favoriteSubjects,
+      strengths,
+      workingStyle,
+      financialContext,
+      locationFocus,
+      studentGoalNote,
+    } = validation.data;
 
     const prompt = `A Class 10 student in India (${locationFocus}) has completed a career reflection questionnaire. Provide thoughtful, practical, unbiased post-10th education and career suggestions in simple, encouraging English.
 
@@ -191,10 +233,19 @@ Important rules:
                 items: {
                   type: Type.OBJECT,
                   properties: {
-                    pathwayCode: { type: Type.STRING, description: 'Short code such as MPC, BiPC, MEC, CEC, HEC, POLYTECHNIC, ITI, or VOCATIONAL.' },
+                    pathwayCode: {
+                      type: Type.STRING,
+                      description: 'Short code such as MPC, BiPC, MEC, CEC, HEC, POLYTECHNIC, ITI, or VOCATIONAL.',
+                    },
                     pathwayTitle: { type: Type.STRING },
-                    whyItFits: { type: Type.STRING, description: 'Clear explanation linking this pathway to the student’s subjects, strengths, and timeline/budget.' },
-                    keySubjectsAndExams: { type: Type.STRING, description: 'Core subjects and official entrance exams like TS POLYCET, TG EAPCET, NEET-UG, CLAT, etc.' },
+                    whyItFits: {
+                      type: Type.STRING,
+                      description: 'Clear explanation linking this pathway to the student’s subjects, strengths, and timeline/budget.',
+                    },
+                    keySubjectsAndExams: {
+                      type: Type.STRING,
+                      description: 'Core subjects and official entrance exams like TS POLYCET, TG EAPCET, NEET-UG, CLAT, etc.',
+                    },
                   },
                   required: ['pathwayCode', 'pathwayTitle', 'whyItFits', 'keySubjectsAndExams'],
                 },
@@ -228,11 +279,26 @@ Important rules:
         },
       });
 
-      const rawText = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawText);
+      const rawText = (response.text ?? '').trim();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return res.status(502).json({
+          error: 'Received an unexpected response format from AI guidance. Please try again.',
+        });
+      }
+
+      const validatedResult = validateAssessmentResponseShape(parsed);
+      if (!validatedResult) {
+        return res.status(502).json({
+          error: 'AI response was incomplete. Please try generating your reflection again.',
+        });
+      }
+
       return res.json({
         generatedBy: 'Gemini AI Recommendation',
-        result: parsed,
+        result: validatedResult,
       });
     } catch (err) {
       return handleGeminiError(res, err);
@@ -240,35 +306,21 @@ Important rules:
   });
 
   // AI Career Chatbot Endpoint (Gemini API)
-  app.post('/api/chat', async (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown>;
-    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-
-    const sanitized = rawMessages
-      .filter(
-        (m): m is { role: 'user' | 'assistant'; text: string } =>
-          typeof m === 'object' &&
-          m !== null &&
-          (m as { role?: unknown }).role !== undefined &&
-          ((m as { role?: unknown }).role === 'user' || (m as { role?: unknown }).role === 'assistant') &&
-          typeof (m as { text?: unknown }).text === 'string' &&
-          (m as { text: string }).text.trim().length > 0
-      )
-      .slice(-12);
-
-    if (sanitized.length === 0 || sanitized[sanitized.length - 1].role !== 'user') {
-      return res.status(400).json({ error: 'Please enter a question for the AI Career Guide.' });
+  app.post('/api/chat', aiRateLimit, async (req: Request, res: Response) => {
+    const validation = validateChatInput(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
     }
 
-    const ai = getGeminiClient();
+    const ai = resolveAi();
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini AI chatbot is unavailable because the server API key is not configured.',
       });
     }
 
-    const conversationText = sanitized
-      .map((m) => `${m.role === 'user' ? 'Student' : 'CareerPath Guide'}: ${m.text.trim().slice(0, 1200)}`)
+    const conversationText = validation.messages
+      .map((m) => `${m.role === 'user' ? 'Student' : 'CareerPath Guide'}: ${m.text}`)
       .join('\n\n');
 
     try {
@@ -295,7 +347,17 @@ Important rules:
     }
   });
 
-  // Vite dev middleware or production static build
+  // Unknown API routes return structured JSON 404 instead of SPA HTML
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -316,7 +378,9 @@ Important rules:
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start CareerPath server:', err);
-  process.exit(1);
-});
+if (process.env.VITEST !== 'true') {
+  startServer().catch((err) => {
+    console.error('Failed to start CareerPath server:', err);
+    process.exit(1);
+  });
+}

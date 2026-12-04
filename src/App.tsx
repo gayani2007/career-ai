@@ -15,13 +15,17 @@ export default function App() {
 
   const handleNavigate = (view: ActiveView) => {
     setActiveView(view);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleAskChatbot = (prompt: string) => {
     setChatPrefill(prompt);
     setActiveView('chat');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   return (

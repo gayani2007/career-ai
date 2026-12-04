@@ -21,7 +21,9 @@ export function TopNav({ activeView, onNavigate }: TopNavProps) {
   const handleSelect = (view: ActiveView) => {
     onNavigate(view);
     setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   return (

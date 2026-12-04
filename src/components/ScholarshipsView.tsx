@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ExternalLink, Loader2, Search, ShieldCheck } from 'lucide-react';
 import type { ScholarshipItem } from '../data/verifiedData';
+import { filterScholarships } from '../utils/filters';
 
 const PROVIDER_TYPES = ['All', 'Government (Telangana)', 'Government (National)', 'Private / Foundation'] as const;
 
@@ -12,42 +13,27 @@ export function ScholarshipsView() {
   const [providerFilter, setProviderFilter] = useState<(typeof PROVIDER_TYPES)[number]>('All');
   const [query, setQuery] = useState<string>('');
 
-  useEffect(() => {
-    let active = true;
-    const loadScholarships = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetch('/api/scholarships');
-        if (!res.ok) throw new Error('Failed to load scholarships.');
-        const data = await res.json();
-        if (active) {
-          setScholarships(Array.isArray(data.items) ? data.items : []);
-        }
-      } catch {
-        if (active) setError('Unable to load verified scholarship listings right now.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void loadScholarships();
-    return () => {
-      active = false;
-    };
+  const loadScholarships = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/scholarships');
+      if (!res.ok) throw new Error('Failed to load scholarships.');
+      const data = await res.json();
+      setScholarships(Array.isArray(data?.items) ? data.items : []);
+    } catch {
+      setError('Unable to load verified scholarship listings right now.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
+  useEffect(() => {
+    void loadScholarships();
+  }, [loadScholarships]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return scholarships.filter((s) => {
-      const typeOk = providerFilter === 'All' || s.providerType === providerFilter;
-      const qOk =
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        s.provider.toLowerCase().includes(q) ||
-        s.targetLevel.toLowerCase().includes(q) ||
-        s.benefitNote.toLowerCase().includes(q);
-      return typeOk && qOk;
-    });
+    return filterScholarships(scholarships, { providerType: providerFilter, q: query });
   }, [scholarships, providerFilter, query]);
 
   return (
@@ -111,10 +97,19 @@ export function ScholarshipsView() {
       ) : error ? (
         <div
           role="alert"
-          className="flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900"
         >
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadScholarships()}
+            className="rounded-lg border border-red-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100 cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">

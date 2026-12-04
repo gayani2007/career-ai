@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ExternalLink, Loader2, Search, ShieldCheck } from 'lucide-react';
 import type { CollegeItem } from '../data/verifiedData';
+import { filterColleges } from '../utils/filters';
 
 const COURSE_FILTERS = [
   'All',
@@ -25,29 +26,24 @@ export function CollegesView() {
   const [courseFilter, setCourseFilter] = useState<string>('All');
   const [query, setQuery] = useState<string>('');
 
-  useEffect(() => {
-    let active = true;
-    const loadColleges = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetch('/api/colleges');
-        if (!res.ok) throw new Error('Failed to load college directory.');
-        const data = await res.json();
-        if (active) {
-          setAllColleges(Array.isArray(data.items) ? data.items : []);
-        }
-      } catch {
-        if (active) setError('Unable to load verified college records right now.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void loadColleges();
-    return () => {
-      active = false;
-    };
+  const loadColleges = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/colleges');
+      if (!res.ok) throw new Error('Failed to load college directory.');
+      const data = await res.json();
+      setAllColleges(Array.isArray(data?.items) ? data.items : []);
+    } catch {
+      setError('Unable to load verified college records right now.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadColleges();
+  }, [loadColleges]);
 
   const states = useMemo(() => {
     const unique = Array.from(new Set(allColleges.map((c) => c.state)));
@@ -61,18 +57,11 @@ export function CollegesView() {
   }, [allColleges, stateFilter]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return allColleges.filter((c) => {
-      const stateOk = stateFilter === 'All' || c.state === stateFilter;
-      const districtOk = districtFilter === 'All' || c.district === districtFilter;
-      const courseOk = courseFilter === 'All' || c.streamTags.includes(courseFilter);
-      const qOk =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.district.toLowerCase().includes(q) ||
-        c.admissionExam.toLowerCase().includes(q) ||
-        c.courses.some((courseName) => courseName.toLowerCase().includes(q));
-      return stateOk && districtOk && courseOk && qOk;
+    return filterColleges(allColleges, {
+      state: stateFilter,
+      district: districtFilter,
+      course: courseFilter,
+      q: query,
     });
   }, [allColleges, stateFilter, districtFilter, courseFilter, query]);
 
@@ -175,10 +164,19 @@ export function CollegesView() {
       ) : error ? (
         <div
           role="alert"
-          className="flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900"
         >
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadColleges()}
+            className="rounded-lg border border-red-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-red-900 hover:bg-red-100 cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">

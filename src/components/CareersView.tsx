@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ExternalLink, Search, ShieldCheck } from 'lucide-react';
 import { VERIFIED_CAREERS, type CareerItem } from '../data/verifiedData';
+import { filterCareers } from '../utils/filters';
 
 const DOMAINS: ('All' | CareerItem['domain'])[] = [
   'All',
@@ -19,18 +20,7 @@ export function CareersView() {
   const [query, setQuery] = useState('');
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return VERIFIED_CAREERS.filter((career) => {
-      const domainOk = selectedDomain === 'All' || career.domain === selectedDomain;
-      const queryOk =
-        !q ||
-        career.title.toLowerCase().includes(q) ||
-        career.overview.toLowerCase().includes(q) ||
-        career.post10thRoute.toLowerCase().includes(q) ||
-        career.careerOpportunities.some((role) => role.toLowerCase().includes(q)) ||
-        career.entranceExams.some((ex) => ex.name.toLowerCase().includes(q));
-      return domainOk && queryOk;
-    });
+    return filterCareers(VERIFIED_CAREERS, { domain: selectedDomain, q: query });
   }, [selectedDomain, query]);
 
   return (
